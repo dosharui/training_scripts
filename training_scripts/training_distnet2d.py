@@ -352,7 +352,7 @@ if __name__ == "__main__":
             print("initializing loss scales...", flush=True)
             @tf.function
             def run_batch(model, data):
-                return model.test_step(data)
+                return strategy.run(model.test_step, args=(data,))
 
             enq = OrderedEnqueuerCF(train_it, shuffle=True, name="init_test", use_shm=False, use_shared_array=True, max_steps=steps)
             enq.start(workers=WORKERS, max_queue_size=max(1, min(STEP_NUMBER - 1,  WORKERS)))
