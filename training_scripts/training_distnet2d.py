@@ -96,6 +96,7 @@ if __name__ == "__main__":
     else:
         WORKERS = t_p.get("multiprocessing_workers", 1)
     WORKERS = min(os.cpu_count(), WORKERS)
+    print(f"WORKERS = {WORKERS}")
     SHUFFLE = not RUN_TEST
     START_EPOCH = t_p.get("start_epoch", 0)
     print(f"configuration file found. ")
@@ -352,7 +353,17 @@ if __name__ == "__main__":
             print("initializing loss scales...", flush=True)
             @tf.function
             def run_batch(model, data):
+                strategy = tf.distribute.get_strategy()
                 return strategy.run(model.test_step, args=(data,))
+
+            def slice_batch(data, bs):
+                def _slice(t):
+                    return t[:bs]
+                return tf.nest.map_structure(_slice, data)
+
+            def get_batch_size(data):
+                flat = tf.nest.flatten(data)
+                return tf.shape(flat[0])[0]
 
             enq = OrderedEnqueuerCF(train_it, shuffle=True, name="init_test", use_shm=False, use_shared_array=True, max_steps=steps)
             enq.start(workers=WORKERS, max_queue_size=max(1, min(STEP_NUMBER - 1,  WORKERS)))
@@ -360,6 +371,10 @@ if __name__ == "__main__":
             enq.start()
             for i in range(steps):
                 data = next(gen)
+                bs = get_batch_size(data)
+                per_replica_bs = bs // strategy.num_replicas_in_sync
+                print(f" data bs: {bs}, per replica: {per_replica_bs}")
+                data = slice_batch(data,per_replica_bs)
                 print(f"{i+1}/{steps}", flush=True)
                 losses = run_batch(model, data)
                 if i%3==0:
@@ -555,7 +570,8 @@ if __name__ == "__main__":
             # perform training
             checkpoint = SafeModelCheckpoint(WEIGHT_PATH, monitor='val_loss' if val_it is not None and VAL_FREQ==1 else 'loss', verbose=1, save_best_only=False, save_weights_only=True)
             tensorboard_callback = None #tf.keras.callbacks.TensorBoard(LOG_PATH)
-            callbacks = [LogLRCallback(), checkpoint, tf.keras.callbacks.TerminateOnNaN(), StopOnLR(MIN_LR)]
+            callbacks = [LogLRCallback(),  tf.keras.callbacks.TerminateOnNaN(), StopOnLR(MIN_LR)]
+            # callbacks = [LogLRCallback(), checkpoint, tf.keras.callbacks.TerminateOnNaN(), StopOnLR(MIN_LR)]
             callbacks.append(LogGradientCallback(STEP_NUMBER))
             if MIN_EPSILON<EPSILON:
                 eps_cb = EpsilonCosineDecayCallback(start_epsilon=EPSILON, min_epsilon=MIN_EPSILON, decay_steps=STEP_NUMBER * WARMUP_EPOCHS)
